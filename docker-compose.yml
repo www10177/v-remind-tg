@@ -1,0 +1,53 @@
+services:
+  bot:
+    build: .
+    container_name: general-purpose-asst-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Taipei
+      # Set Hugging Face cache dir to the mounted volume
+      - HF_HOME=/app/models
+      # Use HuggingFace mirror for more stable downloads in certain regions
+      - HF_ENDPOINT=https://hf-mirror.com
+      - POSTGRES_USER=botuser
+      - POSTGRES_PASSWORD=botpassword123!
+      - POSTGRES_DB=botdb
+      - POSTGRES_HOST=db
+      - POSTGRES_PORT=5432
+    volumes:
+      # Mount a local volume to persist the downloaded Whisper models
+      - whisper_models:/app/models
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - bot_network
+
+  db:
+    image: postgres:15-alpine
+    container_name: general-purpose-asst-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: botuser
+      POSTGRES_PASSWORD: botpassword123!
+      POSTGRES_DB: botdb
+      TZ: Asia/Taipei
+    volumes:
+      - bot_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U botuser -d botdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - bot_network
+
+volumes:
+  bot_db_data:
+  whisper_models:
+
+networks:
+  bot_network:
+    driver: bridge
