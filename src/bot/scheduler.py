@@ -63,16 +63,16 @@ async def send_reminder_job(reminder_id: uuid.UUID, chat_id: int, task_content: 
                 InlineKeyboardButton(text="⏳ 1h", callback_data=f"snz_p_1h_{rem_id_hex}"),
                 InlineKeyboardButton(text="⏳ 1d", callback_data=f"snz_p_1d_{rem_id_hex}")
             ],
-            # 第二行：自定義調整 [ - ] [ X 分鐘 ] [ + ] [ OK ]
+            # 第二行：自定義調整 [ - ] [ X 分鐘 ] [ + ]
             [
                 InlineKeyboardButton(text="➖", callback_data=f"snz_a_min_{default_mins}_{rem_id_hex}"),
                 InlineKeyboardButton(text=f"⏱ {default_mins} 分鐘", callback_data="ignore"),
-                InlineKeyboardButton(text="➕", callback_data=f"snz_a_pls_{default_mins}_{rem_id_hex}"),
-                InlineKeyboardButton(text="✅ 確定", callback_data=f"snz_a_ok_{default_mins}_{rem_id_hex}")
+                InlineKeyboardButton(text="➕", callback_data=f"snz_a_pls_{default_mins}_{rem_id_hex}")
             ],
-            # 第三行：關閉
+            # 第三行：確定 與 關閉
             [
-                InlineKeyboardButton(text="❌ 關閉提醒", callback_data=f"cls_{rem_id_hex}")
+                InlineKeyboardButton(text="✅ 確定延後", callback_data=f"snz_a_ok_{default_mins}_{rem_id_hex}"),
+                InlineKeyboardButton(text="❌ 關閉", callback_data=f"cls_{rem_id_hex}")
             ]
         ])
         

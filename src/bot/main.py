@@ -179,49 +179,50 @@ async def delete_reminder_callback(callback: CallbackQuery):
 @dp.callback_query(F.data.startswith("snz_"))
 async def snooze_reminder_callback(callback: CallbackQuery):
     data_parts = callback.data.split("_")
-    action_type = data_parts[1] # 'p' for preset, 'a' for adjust
+    mode = data_parts[1] # 'p' for preset, 'a' for adjust
     chat_id = callback.message.chat.id
     
     # --- 1. 處理自定義加減分鐘 (snz_a_min / snz_a_pls) ---
-    if action_type in ["min", "pls"]:
-        current_mins = int(data_parts[2])
-        rem_id_hex = data_parts[3]
+    if mode == "a":
+        action = data_parts[2] # "min", "pls", "ok"
+        current_mins = int(data_parts[3])
+        rem_id_hex = data_parts[4]
         
-        # 調整分鐘數 (最小 1 分鐘)
-        new_mins = max(1, current_mins - 5 if action_type == "min" else current_mins + 5)
-        
-        # 如果沒變動則不更新
-        if new_mins == current_mins:
+        if action in ["min", "pls"]:
+            # 調整分鐘數 (每次 5 分鐘，最小 1 分鐘)
+            new_mins = max(1, current_mins - 5 if action == "min" else current_mins + 5)
+            
+            if new_mins == current_mins:
+                await callback.answer()
+                return
+                
+            # 更新按鈕介面 (原地修改)，匹配新的 3 row 佈局
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="⏳ 5m", callback_data=f"snz_p_5m_{rem_id_hex}"),
+                    InlineKeyboardButton(text="⏳ 1h", callback_data=f"snz_p_1h_{rem_id_hex}"),
+                    InlineKeyboardButton(text="⏳ 1d", callback_data=f"snz_p_1d_{rem_id_hex}")
+                ],
+                [
+                    InlineKeyboardButton(text="➖", callback_data=f"snz_a_min_{new_mins}_{rem_id_hex}"),
+                    InlineKeyboardButton(text=f"⏱ {new_mins} 分鐘", callback_data="ignore"),
+                    InlineKeyboardButton(text="➕", callback_data=f"snz_a_pls_{new_mins}_{rem_id_hex}")
+                ],
+                [
+                    InlineKeyboardButton(text="✅ 確定延後", callback_data=f"snz_a_ok_{new_mins}_{rem_id_hex}"),
+                    InlineKeyboardButton(text="❌ 關閉", callback_data=f"cls_{rem_id_hex}")
+                ]
+            ])
+            await callback.message.edit_reply_markup(reply_markup=keyboard)
             await callback.answer()
             return
-            
-        # 更新按鈕介面 (原地修改)
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [
-                InlineKeyboardButton(text="⏳ 5m", callback_data=f"snz_p_5m_{rem_id_hex}"),
-                InlineKeyboardButton(text="⏳ 1h", callback_data=f"snz_p_1h_{rem_id_hex}"),
-                InlineKeyboardButton(text="⏳ 1d", callback_data=f"snz_p_1d_{rem_id_hex}")
-            ],
-            [
-                InlineKeyboardButton(text="➖", callback_data=f"snz_a_min_{new_mins}_{rem_id_hex}"),
-                InlineKeyboardButton(text=f"⏱ {new_mins} 分鐘", callback_data="ignore"),
-                InlineKeyboardButton(text="➕", callback_data=f"snz_a_pls_{new_mins}_{rem_id_hex}"),
-                InlineKeyboardButton(text="✅ 確定", callback_data=f"snz_a_ok_{new_mins}_{rem_id_hex}")
-            ],
-            [
-                InlineKeyboardButton(text="❌ 關閉提醒", callback_data=f"cls_{rem_id_hex}")
-            ]
-        ])
-        await callback.message.edit_reply_markup(reply_markup=keyboard)
-        await callback.answer()
-        return
 
     # --- 2. 處理正式延後動作 (Preset 或 OK) ---
     rem_id = None
     delta = None
     desc = ""
     
-    if action_type == "p": # Preset
+    if mode == "p": # Preset
         duration_str = data_parts[2]
         rem_id = uuid.UUID(data_parts[3])
         if duration_str == "5m":
@@ -233,9 +234,9 @@ async def snooze_reminder_callback(callback: CallbackQuery):
         elif duration_str == "1d":
             delta = timedelta(days=1)
             desc = "1 天"
-    elif action_type == "ok": # Custom OK
-        mins = int(data_parts[2])
-        rem_id = uuid.UUID(data_parts[3])
+    elif mode == "a" and data_parts[2] == "ok": # Custom OK
+        mins = int(data_parts[3])
+        rem_id = uuid.UUID(data_parts[4])
         delta = timedelta(minutes=mins)
         desc = f"{mins} 分鐘"
 
