@@ -46,6 +46,14 @@ dp = Dispatcher()
 # Global database pool
 db_pool = None
 
+async def delete_message_after_delay(message: Message, delay: int = 120):
+    """在指定秒數後自動刪除訊息"""
+    await asyncio.sleep(delay)
+    try:
+        await message.delete()
+    except Exception as e:
+        logger.warning(f"Could not auto-delete message: {e}")
+
 class ReminderForm(StatesGroup):
     waiting_for_new_content = State()
 
@@ -79,7 +87,9 @@ async def process_user_text(chat_id: int, text: str, message: Message):
             # 格式化時間回傳給使用者
             formatted_time = trigger_time.strftime("%Y-%m-%d %H:%M:%S")
             reply_text = f"✅ 已成功為您設定提醒！\n📌 內容：{task_content}\n⏰ 時間：{formatted_time}"
-            await message.answer(reply_text)
+            sent_msg = await message.answer(reply_text)
+            # 兩分鐘後自動刪除確認訊息
+            asyncio.create_task(delete_message_after_delay(sent_msg, 120))
         except Exception as e:
             logger.error(f"Failed to schedule reminder: {e}")
             await message.answer(f"抱歉，設定提醒時發生錯誤：{e}")
@@ -266,7 +276,9 @@ async def snooze_reminder_callback(callback: CallbackQuery):
         # 如果無法刪除 (例如超過 48 小時)，則僅移除按鈕
         await callback.message.edit_reply_markup(reply_markup=None)
         
-    await callback.message.answer(f"💤 已為您延後 {desc} 提醒：\n📌 {content}\n⏰ 新時間：{new_time.strftime('%Y-%m-%d %H:%M:%S')}")
+    sent_msg = await callback.message.answer(f"💤 已為您延後 {desc} 提醒：\n📌 {content}\n⏰ 新時間：{new_time.strftime('%Y-%m-%d %H:%M:%S')}")
+    # 兩分鐘後自動刪除確認訊息
+    asyncio.create_task(delete_message_after_delay(sent_msg, 120))
     await callback.answer(f"已延後 {desc}")
 
 @dp.callback_query(F.data.startswith("cls_"))
@@ -306,7 +318,9 @@ async def process_new_content(message: Message, state: FSMContext):
     # 2. 更新排程器
     update_job_in_scheduler(rem_id, chat_id, new_content)
     
-    await message.answer(f"✅ 提醒內容已更新。")
+    sent_msg = await message.answer(f"✅ 提醒內容已更新。")
+    # 兩分鐘後自動刪除確認訊息
+    asyncio.create_task(delete_message_after_delay(sent_msg, 120))
     await state.clear()
     await show_reminders_list(chat_id, message.answer)
 # ------------------------------------------------------
