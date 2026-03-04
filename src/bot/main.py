@@ -179,43 +179,91 @@ async def delete_reminder_callback(callback: CallbackQuery):
 @dp.callback_query(F.data.startswith("snz_"))
 async def snooze_reminder_callback(callback: CallbackQuery):
     data_parts = callback.data.split("_")
-    duration_str = data_parts[1]
-    rem_id = uuid.UUID(data_parts[2])
+    action_type = data_parts[1] # 'p' for preset, 'a' for adjust
     chat_id = callback.message.chat.id
     
-    # 從資料庫撈取原始提醒內容 (驗證 chat_id)
+    # --- 1. 處理自定義加減分鐘 (snz_a_min / snz_a_pls) ---
+    if action_type in ["min", "pls"]:
+        current_mins = int(data_parts[2])
+        rem_id_hex = data_parts[3]
+        
+        # 調整分鐘數 (最小 1 分鐘)
+        new_mins = max(1, current_mins - 5 if action_type == "min" else current_mins + 5)
+        
+        # 如果沒變動則不更新
+        if new_mins == current_mins:
+            await callback.answer()
+            return
+            
+        # 更新按鈕介面 (原地修改)
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="⏳ 5m", callback_data=f"snz_p_5m_{rem_id_hex}"),
+                InlineKeyboardButton(text="⏳ 1h", callback_data=f"snz_p_1h_{rem_id_hex}"),
+                InlineKeyboardButton(text="⏳ 1d", callback_data=f"snz_p_1d_{rem_id_hex}")
+            ],
+            [
+                InlineKeyboardButton(text="➖", callback_data=f"snz_a_min_{new_mins}_{rem_id_hex}"),
+                InlineKeyboardButton(text=f"⏱ {new_mins} 分鐘", callback_data="ignore"),
+                InlineKeyboardButton(text="➕", callback_data=f"snz_a_pls_{new_mins}_{rem_id_hex}"),
+                InlineKeyboardButton(text="✅ 確定", callback_data=f"snz_a_ok_{new_mins}_{rem_id_hex}")
+            ],
+            [
+                InlineKeyboardButton(text="❌ 關閉提醒", callback_data=f"cls_{rem_id_hex}")
+            ]
+        ])
+        await callback.message.edit_reply_markup(reply_markup=keyboard)
+        await callback.answer()
+        return
+
+    # --- 2. 處理正式延後動作 (Preset 或 OK) ---
+    rem_id = None
+    delta = None
+    desc = ""
+    
+    if action_type == "p": # Preset
+        duration_str = data_parts[2]
+        rem_id = uuid.UUID(data_parts[3])
+        if duration_str == "5m":
+            delta = timedelta(minutes=5)
+            desc = "5 分鐘"
+        elif duration_str == "1h":
+            delta = timedelta(hours=1)
+            desc = "1 小時"
+        elif duration_str == "1d":
+            delta = timedelta(days=1)
+            desc = "1 天"
+    elif action_type == "ok": # Custom OK
+        mins = int(data_parts[2])
+        rem_id = uuid.UUID(data_parts[3])
+        delta = timedelta(minutes=mins)
+        desc = f"{mins} 分鐘"
+
+    if not delta or not rem_id:
+        await callback.answer("不明的操作。")
+        return
+
+    # 從資料庫撈取原始提醒內容
     old_rem = await db_get_reminder(db_pool, rem_id, chat_id)
     if not old_rem:
         await callback.answer("❌ 找不到原始提醒紀錄。", show_alert=True)
         return
         
     content = old_rem['content']
+    new_time = datetime.now(tz) + delta
     
-    # 計算新時間
-    now = datetime.now(tz)
-    if duration_str == "5m":
-        new_time = now + timedelta(minutes=5)
-        desc = "5 分鐘"
-    elif duration_str == "1h":
-        new_time = now + timedelta(hours=1)
-        desc = "1 小時"
-    elif duration_str == "1d":
-        new_time = now + timedelta(days=1)
-        desc = "1 天"
-    else:
-        await callback.answer("不明的延後時間。")
-        return
-        
     # 建立新提醒
     new_rem_id = uuid.uuid4()
     await db_add_reminder(db_pool, new_rem_id, chat_id, content, new_time)
     await add_reminder_to_scheduler(new_time, new_rem_id, chat_id, content)
     
-    # 移除原訊息按鈕
+    # 【核心優化】：收回 (刪除) 原本的提醒訊息，保持對話乾淨
     try:
+        await callback.message.delete()
+    except Exception as e:
+        logger.warning(f"Could not delete message: {e}")
+        # 如果無法刪除 (例如超過 48 小時)，則僅移除按鈕
         await callback.message.edit_reply_markup(reply_markup=None)
-    except:
-        pass
         
     await callback.message.answer(f"💤 已為您延後 {desc} 提醒：\n📌 {content}\n⏰ 新時間：{new_time.strftime('%Y-%m-%d %H:%M:%S')}")
     await callback.answer(f"已延後 {desc}")

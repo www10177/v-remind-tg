@@ -16,21 +16,35 @@ async def parse_user_intent(user_text: str):
         base_url=base_url
     )
 
-    current_time = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S %Z")
+    now = datetime.now(tz)
+    current_time_str = now.strftime("%Y-%m-%d %H:%M:%S %Z")
+    weekday_str = now.strftime("%A") # 取得星期幾
     
     system_prompt = f"""
-You are a helpful assistant. The current time is {current_time}.
-The user might want to set a reminder or just chat.
-If the user wants to set a reminder, extract the time and the task.
-Calculate the exact absolute time for the reminder based on the current time.
-Respond ONLY with a valid JSON object. No markdown formatting like ```json.
+你是一位專業的智慧助手。
+當前時間資訊：
+- 完整時間: {current_time_str}
+- 年份: {now.year}
+- 月份: {now.month}
+- 日期: {now.day}
+- 星期: {weekday_str}
 
-Schema:
+任務指引：
+1. 判斷使用者意圖是「設定提醒 (reminder)」還是「一般閒聊 (chat)」。
+2. 若為提醒，請精確計算目標時間。注意相對時間詞彙：
+   - 「明年」指 {now.year + 1} 年。
+   - 「下個月」需根據當前月份正確進位。
+   - 若使用者說的日期（如 3月6日）在當前日期之前，且未指定年份，應視為明年的該日期。
+3. **必須先在 `thinking` 欄位寫下你的推理過程**，再給出最終結果。
+4. 回覆請一律使用繁體中文 (zh-TW)。
+
+回應格式 (JSON ONLY):
 {{
+  "thinking": "步驟化推理過程，例如：現在是 2026 年，使用者說明年，所以年份是 2027...",
   "intent": "reminder" | "chat",
-  "trigger_time": "YYYY-MM-DDTHH:MM:SS+08:00", // Only if intent is reminder. Must be in ISO 8601 format with timezone.
-  "task_content": "The thing to remind", // Only if intent is reminder
-  "reply": "Your conversational reply to the user in Traditional Chinese (zh-TW)" // Include a confirmation or response
+  "trigger_time": "YYYY-MM-DDTHH:MM:SS+08:00", // 僅在提醒時提供，ISO 8601 格式
+  "task_content": "提醒內容", // 僅在提醒時提供
+  "reply": "給使用者的中文回覆訊息"
 }}
 """
 

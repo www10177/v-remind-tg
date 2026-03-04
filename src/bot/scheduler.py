@@ -51,15 +51,28 @@ async def send_reminder_job(reminder_id: uuid.UUID, chat_id: int, task_content: 
     from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
     
     if bot_instance:
-        # 建立延後提醒按鈕與關閉按鈕
+        # 初始自定義延後時間設為 10 分鐘
+        default_mins = 10
+        rem_id_hex = reminder_id.hex
+        
+        # 建立三層按鈕選單
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            # 第一行：快速預設
             [
-                InlineKeyboardButton(text="⏳ 5 分鐘後", callback_data=f"snz_5m_{reminder_id.hex}"),
-                InlineKeyboardButton(text="⏳ 1 小時後", callback_data=f"snz_1h_{reminder_id.hex}"),
-                InlineKeyboardButton(text="⏳ 1 天後", callback_data=f"snz_1d_{reminder_id.hex}")
+                InlineKeyboardButton(text="⏳ 5m", callback_data=f"snz_p_5m_{rem_id_hex}"),
+                InlineKeyboardButton(text="⏳ 1h", callback_data=f"snz_p_1h_{rem_id_hex}"),
+                InlineKeyboardButton(text="⏳ 1d", callback_data=f"snz_p_1d_{rem_id_hex}")
             ],
+            # 第二行：自定義調整 [ - ] [ X 分鐘 ] [ + ] [ OK ]
             [
-                InlineKeyboardButton(text="✅ 關閉提醒", callback_data=f"cls_{reminder_id.hex}")
+                InlineKeyboardButton(text="➖", callback_data=f"snz_a_min_{default_mins}_{rem_id_hex}"),
+                InlineKeyboardButton(text=f"⏱ {default_mins} 分鐘", callback_data="ignore"),
+                InlineKeyboardButton(text="➕", callback_data=f"snz_a_pls_{default_mins}_{rem_id_hex}"),
+                InlineKeyboardButton(text="✅ 確定", callback_data=f"snz_a_ok_{default_mins}_{rem_id_hex}")
+            ],
+            # 第三行：關閉
+            [
+                InlineKeyboardButton(text="❌ 關閉提醒", callback_data=f"cls_{rem_id_hex}")
             ]
         ])
         
