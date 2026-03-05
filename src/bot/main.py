@@ -70,66 +70,57 @@ async def process_user_text(chat_id: int, text: str, message: Message):
         await message.answer(f"❌ 處理您的請求時發生錯誤：\n{str(e)}")
         return
     
-    if parsed_intent.get("intent") == "reminder":
+    if parsed_intent.get("intent") in ["reminder", "calendar"]:
         trigger_time_str = parsed_intent.get("trigger_time")
         task_content = parsed_intent.get("task_content")
         
         try:
-            # 1. 產生唯一的 UUID
-            reminder_id = uuid.uuid4()
-            # 2. 解析時間
             trigger_time = datetime.fromisoformat(trigger_time_str)
+            now = datetime.now(tz)
             
-            # 3. 寫入資料庫 (reminders 表)
-            await db_add_reminder(db_pool, reminder_id, chat_id, task_content, trigger_time)
+            # --- 【程式端強制判斷邏輯】 ---
+            # 計算距離現在多久
+            delta = trigger_time - now
             
-            # 4. 加入排程器
-            await add_reminder_to_scheduler(trigger_time, reminder_id, chat_id, task_content)
+            # 如果時間差超過 24 小時，強制改走 Google Calendar
+            # 如果時間差在 24 小時內，走本地提醒
+            actual_intent = "calendar" if delta > timedelta(hours=24) else "reminder"
             
-            # 格式化時間回傳給使用者
-            formatted_time = trigger_time.strftime("%Y-%m-%d %H:%M:%S")
-            reply_text = f"✅ 已成功為您設定提醒！\n📌 內容：{task_content}\n⏰ 時間：{formatted_time}"
-            sent_msg = await message.answer(reply_text)
-            # 兩分鐘後自動刪除確認訊息
-            asyncio.create_task(delete_message_after_delay(sent_msg, 120))
-        except Exception as e:
-            logger.error(f"Failed to schedule reminder: {e}")
-            await message.answer(f"抱歉，設定提醒時發生錯誤：{e}")
-            
-    elif parsed_intent.get("intent") == "calendar":
-        trigger_time_str = parsed_intent.get("trigger_time")
-        task_content = parsed_intent.get("task_content")
-        
-        try:
-            # 1. 獲取 Google 設定
-            g_config = await db_get_google_config(db_pool, chat_id)
-            if not g_config or not g_config['token_json']:
-                await message.answer("❌ 您尚未綁定 Google 行事曆，請先點擊選單或輸入 /google_login 進行綁定。")
-                return
+            if actual_intent == "reminder":
+                # 執行本地提醒邏輯
+                reminder_id = uuid.uuid4()
+                await db_add_reminder(db_pool, reminder_id, chat_id, task_content, trigger_time)
+                await add_reminder_to_scheduler(trigger_time, reminder_id, chat_id, task_content)
                 
-            trigger_time = datetime.fromisoformat(trigger_time_str)
-            
-            # 2. 呼叫 Google API 寫入事件
-            # 注意：add_calendar_event 會自動處理日曆建立與 Token 刷新
-            link, new_token_json = await add_calendar_event(
-                g_config['token_json'],
-                task_content,
-                trigger_time
-            )
-            
-            # 3. 如果 Token 有刷新，回寫資料庫
-            if new_token_json != g_config['token_json']:
-                async with db_pool.acquire() as conn:
-                    await conn.execute('UPDATE google_configs SET token_json = $1 WHERE chat_id = $2', new_token_json, chat_id)
-            
-            reply_text = f"📅 已成功加入 Google 行事曆！\n📌 事件：{task_content}\n⏰ 時間：{trigger_time.strftime('%Y-%m-%d %H:%M:%S')}\n🔗 [點此查看行程]({link})"
-            sent_msg = await message.answer(reply_text, parse_mode="Markdown")
-            # 同樣兩分鐘後刪除
-            asyncio.create_task(delete_message_after_delay(sent_msg, 120))
-            
+                formatted_time = trigger_time.strftime("%Y-%m-%d %H:%M:%S")
+                reply_text = f"✅ 已成功為您設定提醒！\n📌 內容：{task_content}\n⏰ 時間：{formatted_time}"
+                sent_msg = await message.answer(reply_text)
+                asyncio.create_task(delete_message_after_delay(sent_msg, 120))
+                
+            else:
+                # 執行 Google Calendar 邏輯
+                g_config = await db_get_google_config(db_pool, chat_id)
+                if not g_config or not g_config['token_json']:
+                    await message.answer("❌ 偵測到此任務時間較遠（超過 24 小時），系統預計將其排入 Google 行事曆，但您尚未綁定帳號。請先點擊選單完成綁定。")
+                    return
+                    
+                link, new_token_json = await add_calendar_event(
+                    g_config['token_json'],
+                    task_content,
+                    trigger_time
+                )
+                
+                if new_token_json != g_config['token_json']:
+                    async with db_pool.acquire() as conn:
+                        await conn.execute('UPDATE google_configs SET token_json = $1 WHERE chat_id = $2', new_token_json, chat_id)
+                
+                reply_text = f"📅 偵測到時間較遠，已自動為您加入 Google 行事曆！\n📌 事件：{task_content}\n⏰ 時間：{trigger_time.strftime('%Y-%m-%d %H:%M:%S')}\n🔗 [點此查看行程]({link})"
+                sent_msg = await message.answer(reply_text, parse_mode="Markdown")
+                asyncio.create_task(delete_message_after_delay(sent_msg, 120))
+                
         except Exception as e:
-            logger.error(f"Failed to add calendar event: {e}")
-            await message.answer(f"抱歉，寫入行事曆時發生錯誤：{e}")
+            logger.error(f"Failed to process scheduled task: {e}")
+            await message.answer(f"抱歉，設定任務時發生錯誤：{e}")
             
     else:
         # Just a normal chat response
