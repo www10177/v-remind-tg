@@ -10,12 +10,14 @@ from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BotCommand
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+from aiohttp import web
 
 from bot.database import (
     get_db_pool, init_db, is_user_whitelisted, add_whitelisted_user,
     db_add_reminder, db_get_pending_reminders, db_update_reminder_content, db_delete_reminder,
-    db_get_reminder
+    db_get_reminder, db_get_google_config
 )
+from bot.google_cal import get_google_auth_flow, get_calendar_service, ensure_vremind_calendar, add_calendar_event
 from bot.llm import parse_user_intent
 from bot.scheduler import (
     init_scheduler, add_reminder_to_scheduler, remove_job_from_scheduler, update_job_in_scheduler
@@ -93,6 +95,42 @@ async def process_user_text(chat_id: int, text: str, message: Message):
         except Exception as e:
             logger.error(f"Failed to schedule reminder: {e}")
             await message.answer(f"抱歉，設定提醒時發生錯誤：{e}")
+            
+    elif parsed_intent.get("intent") == "calendar":
+        trigger_time_str = parsed_intent.get("trigger_time")
+        task_content = parsed_intent.get("task_content")
+        
+        try:
+            # 1. 獲取 Google 設定
+            g_config = await db_get_google_config(db_pool, chat_id)
+            if not g_config or not g_config['token_json']:
+                await message.answer("❌ 您尚未綁定 Google 行事曆，請先點擊選單或輸入 /google_login 進行綁定。")
+                return
+                
+            trigger_time = datetime.fromisoformat(trigger_time_str)
+            
+            # 2. 呼叫 Google API 寫入事件
+            # 注意：add_calendar_event 會自動處理日曆建立與 Token 刷新
+            link, new_token_json = await add_calendar_event(
+                g_config['token_json'],
+                task_content,
+                trigger_time
+            )
+            
+            # 3. 如果 Token 有刷新，回寫資料庫
+            if new_token_json != g_config['token_json']:
+                async with db_pool.acquire() as conn:
+                    await conn.execute('UPDATE google_configs SET token_json = $1 WHERE chat_id = $2', new_token_json, chat_id)
+            
+            reply_text = f"📅 已成功加入 Google 行事曆！\n📌 事件：{task_content}\n⏰ 時間：{trigger_time.strftime('%Y-%m-%d %H:%M:%S')}\n🔗 [點此查看行程]({link})"
+            sent_msg = await message.answer(reply_text, parse_mode="Markdown")
+            # 同樣兩分鐘後刪除
+            asyncio.create_task(delete_message_after_delay(sent_msg, 120))
+            
+        except Exception as e:
+            logger.error(f"Failed to add calendar event: {e}")
+            await message.answer(f"抱歉，寫入行事曆時發生錯誤：{e}")
+            
     else:
         # Just a normal chat response
         reply_text = parsed_intent.get("reply", "我不太確定您的意思。")
@@ -102,13 +140,29 @@ async def process_user_text(chat_id: int, text: str, message: Message):
 async def command_start_handler(message: Message) -> None:
     chat_id = message.chat.id
     if await is_user_whitelisted(db_pool, chat_id):
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="📋 管理提醒列表", callback_data="menu_list")],
+            [InlineKeyboardButton(text="🗓️ 綁定 Google 行事曆", callback_data="menu_google")]
+        ])
         await message.answer(
             f"你好，{message.from_user.full_name}！我是你的專屬提醒助手 V-Remind，你已經通過認證。\n"
-            "你可以隨時輸入或用語音告訴我你想做什麼。\n"
-            "想要查看或管理提醒列表，請輸入 /list"
+            "你可以隨時輸入或用語音告訴我你想做什麼。",
+            reply_markup=keyboard
         )
     else:
         await message.answer("請輸入配對密碼以啟用服務。")
+
+# 處理選單按鈕的回調
+@dp.callback_query(F.data == "menu_list")
+async def menu_list_callback(callback: CallbackQuery):
+    await show_reminders_list(callback.message.chat.id, callback.message.answer)
+    await callback.answer()
+
+@dp.callback_query(F.data == "menu_google")
+async def menu_google_callback(callback: CallbackQuery):
+    # 這裡直接呼叫原本的 google_login 邏輯
+    await google_login_handler(callback.message)
+    await callback.answer()
 
 # ----------------- 提醒列表與管理功能 (UUID 改裝版) -----------------
 @dp.message(Command("list"))
@@ -323,6 +377,103 @@ async def process_new_content(message: Message, state: FSMContext):
     asyncio.create_task(delete_message_after_delay(sent_msg, 120))
     await state.clear()
     await show_reminders_list(chat_id, message.answer)
+
+# ----------------- Google Calendar Callback -----------------
+async def handle_google_callback(request):
+    code = request.query.get('code')
+    state = request.query.get('state') # 這裡存的是 chat_id
+    
+    if not code or not state:
+        return web.Response(text="授權失敗：缺少必要參數", status=400)
+        
+    chat_id = int(state)
+    flow = get_google_auth_flow()
+    
+    try:
+        # 從資料庫取出暫存的 code_verifier
+        async with db_pool.acquire() as conn:
+            stored_verifier = await conn.fetchval('SELECT code_verifier FROM google_configs WHERE chat_id = $1', chat_id)
+        
+        if not stored_verifier:
+            logger.error(f"No code_verifier found in DB for chat_id: {chat_id}")
+            return web.Response(text="授權失敗：找不到驗證碼，請重新發起 /google_login", status=400)
+
+        # 【關鍵修復】：手動設定 code_verifier 確保與發起請求時一致
+        flow.code_verifier = stored_verifier
+        
+        # 交換 Token
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, lambda: flow.fetch_token(code=code))
+        creds = flow.credentials
+        token_json = creds.to_json()
+        
+        # 建立服務並確保專屬日曆存在
+        service, _ = await get_calendar_service(token_json)
+        # 注意：execute() 是同步操作
+        calendar_list = await loop.run_in_executor(None, lambda: service.calendarList().list().execute())
+        
+        # 尋找或建立 V-Remind 日曆
+        final_cal_id = None
+        for entry in calendar_list.get('items', []):
+            if entry.get('summary') == 'V-Remind':
+                final_cal_id = entry.get('id')
+                break
+        
+        if not final_cal_id:
+            new_cal = {'summary': 'V-Remind', 'timeZone': 'Asia/Taipei'}
+            created_cal = await loop.run_in_executor(None, lambda: service.calendars().insert(body=new_cal).execute())
+            final_cal_id = created_cal.get('id')
+
+        # 存入資料庫
+        async with db_pool.acquire() as conn:
+            await conn.execute('''
+                INSERT INTO google_configs (chat_id, token_json, calendar_id)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (chat_id) DO UPDATE 
+                SET token_json = EXCLUDED.token_json, calendar_id = EXCLUDED.calendar_id, updated_at = CURRENT_TIMESTAMP
+            ''', chat_id, token_json, final_cal_id)
+            
+        # 通知使用者
+        await bot.send_message(chat_id, "🎉 Google Calendar 授權成功！\n我已為您建立專屬的「V-Remind」日曆，之後的重要提醒會自動同步過去。")
+        
+        return web.Response(text="授權成功！您現在可以回到 Telegram 繼續使用助理了。", content_type="text/plain", charset="utf-8")
+        
+    except Exception as e:
+        logger.error(f"Google Callback Error: {e}")
+        return web.Response(text=f"授權出錯：{str(e)}", status=500)
+
+@dp.message(Command("google_login"))
+async def google_login_handler(message: Message):
+    chat_id = message.chat.id
+    if not await is_user_whitelisted(db_pool, chat_id):
+        return
+        
+    try:
+        flow = get_google_auth_flow()
+        # 顯式傳入 state 以確保回調時能識別使用者
+        auth_url, _ = flow.authorization_url(
+            prompt='consent', 
+            access_type='offline',
+            state=str(chat_id)
+        )
+        
+        # 將 flow.code_verifier 暫存到資料庫
+        async with db_pool.acquire() as conn:
+            await conn.execute('''
+                INSERT INTO google_configs (chat_id, code_verifier)
+                VALUES ($1, $2)
+                ON CONFLICT (chat_id) DO UPDATE SET code_verifier = EXCLUDED.code_verifier
+            ''', chat_id, flow.code_verifier)
+        
+        await message.answer(
+            "🔗 請點擊下方連結登入您的 Google 帳號以啟用行事曆功能：\n\n"
+            f"[點我授權 Google Calendar]({auth_url})",
+            parse_mode="Markdown"
+        )
+    except Exception as e:
+        logger.error(f"Error generating auth url: {e}")
+        await message.answer("❌ 無法生成授權連結，請確認管理員已設定 Google 憑證。")
+# ------------------------------------------------------------
 # ------------------------------------------------------
 
 @dp.message(F.voice | F.audio)
@@ -380,17 +531,29 @@ async def main():
     await init_db(db_pool)
     logger.info("Initializing scheduler...")
     init_scheduler(bot, db_pool)
+
+    # 設定 Web Server 用於 Google OAuth Callback
+    app = web.Application()
+    app.router.add_get('/reminder/google/callback', handle_google_callback)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, '0.0.0.0', 8080)
+    await site.start()
+    logger.info("Web server started on port 8080 for Google callbacks.")
+
     logger.info("Starting bot polling...")
     try:
         await bot.set_my_commands([
             BotCommand(command="start", description="重新啟動/查看狀態"),
             BotCommand(command="list", description="管理我的提醒列表"),
+            BotCommand(command="google_login", description="綁定 Google 行事曆"),
             BotCommand(command="cancel", description="取消當前操作")
         ])
         await dp.start_polling(bot)
     finally:
         await bot.session.close()
         await db_pool.close()
+        await runner.cleanup()
 
 if __name__ == "__main__":
     asyncio.run(main())

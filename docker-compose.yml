@@ -24,6 +24,16 @@ services:
         condition: service_healthy
     networks:
       - bot_network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.vremind.rule=Host(`bot.ristw.dev`) && PathPrefix(`/reminder`)"
+      - "traefik.http.routers.vremind.entrypoints=websecure"
+      - "traefik.http.routers.vremind.tls=true"
+      - "traefik.http.services.vremind.loadbalancer.server.port=8080"
+      # Homer Dashboard Labels
+      - "homer.group=Tools"
+      - "homer.name=V-Remind"
+      - "homer.icon=fas fa-clock"
 
   db:
     image: postgres:15-alpine

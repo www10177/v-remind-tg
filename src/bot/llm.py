@@ -30,8 +30,11 @@ async def parse_user_intent(user_text: str):
 - 星期: {weekday_str}
 
 任務指引：
-1. 判斷使用者意圖是「設定提醒 (reminder)」還是「一般閒聊 (chat)」。
-2. 若為提醒，請精確計算目標時間。注意相對時間詞彙：
+1. 判斷使用者意圖：
+   - 「設定提醒 (reminder)」：適用於短時間（如幾分鐘、幾小時內）或需要精確鬧鐘彈出的任務。
+   - 「行事曆事件 (calendar)」：適用於具體日期或較遠期的活動（如：約開會、聚餐、幾天後的行程）。
+   - 「一般閒聊 (chat)」：不含時間指令。
+2. 若為提醒或行事曆，請精確計算目標時間。注意相對時間詞彙：
    - 「明年」指 {now.year + 1} 年。
    - 「下個月」需根據當前月份正確進位。
    - 若使用者說的日期（如 3月6日）在當前日期之前，且未指定年份，應視為明年的該日期。
@@ -40,10 +43,10 @@ async def parse_user_intent(user_text: str):
 
 回應格式 (JSON ONLY):
 {{
-  "thinking": "步驟化推理過程，例如：現在是 2026 年，使用者說明年，所以年份是 2027...",
-  "intent": "reminder" | "chat",
-  "trigger_time": "YYYY-MM-DDTHH:MM:SS+08:00", // 僅在提醒時提供，ISO 8601 格式
-  "task_content": "提醒內容", // 僅在提醒時提供
+  "thinking": "步驟化推理過程...",
+  "intent": "reminder" | "calendar" | "chat",
+  "trigger_time": "YYYY-MM-DDTHH:MM:SS+08:00", // ISO 8601 格式
+  "task_content": "提醒內容或事件名稱",
   "reply": "給使用者的中文回覆訊息"
 }}
 """

@@ -39,7 +39,17 @@ async def init_db(pool):
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             )
         ''')
-        logger.info("Database initialized (reminders table verified/created).")
+        # 新增 Google Calendar 配置表
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS google_configs (
+                chat_id BIGINT PRIMARY KEY,
+                token_json JSONB, -- 存儲 OAuth2 憑證
+                calendar_id VARCHAR(255), -- 存儲本系統專用的日曆 ID
+                code_verifier TEXT, -- 暫存 PKCE 金鑰
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        logger.info("Database initialized (reminders & google_configs tables verified).")
 
 async def is_user_whitelisted(pool, chat_id: int) -> bool:
     """Check if a user is in the whitelist."""
@@ -121,3 +131,12 @@ async def db_delete_reminder(pool, reminder_id: uuid.UUID, chat_id: int):
             "UPDATE reminders SET status = 'deleted' WHERE id = $1 AND chat_id = $2",
             reminder_id, chat_id
         )
+
+async def db_get_google_config(pool, chat_id: int):
+    """獲取使用者的 Google 設定 (Token 與日曆 ID)"""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT token_json, calendar_id FROM google_configs WHERE chat_id = $1',
+            chat_id
+        )
+        return row
