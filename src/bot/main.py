@@ -100,8 +100,9 @@ async def process_user_text(chat_id: int, text: str, message: Message):
                     is_synced = True
                     google_msg = f"\n🗓️ 偵測到日期較遠，已同步至 Google 行事曆"
 
-            # 3. 回覆使用者
-            formatted_time = trigger_time.strftime("%Y-%m-%d %H:%M:%S")
+            # 格式化時間回傳給使用者 (確保轉為台北時間)
+            local_trigger_time = trigger_time.astimezone(tz)
+            formatted_time = local_trigger_time.strftime("%Y-%m-%d %H:%M:%S")
             reply_text = f"✅ 已成功設定提醒！{google_msg}\n📌 內容：{task_content}\n⏰ 時間：{formatted_time}"
             sent_msg = await message.answer(reply_text)
             asyncio.create_task(delete_message_after_delay(sent_msg, 120))
@@ -160,7 +161,9 @@ async def show_reminders_list(chat_id: int, send_or_edit_func):
         
     keyboard = []
     for r in reminders:
-        time_str = r['trigger_time'].strftime("%Y-%m-%d %H:%M")
+        # 確保轉為台北時間顯示
+        local_time = r['trigger_time'].astimezone(tz)
+        time_str = local_time.strftime("%Y-%m-%d %H:%M")
         content_preview = r['content'][:15] + "..." if len(r['content']) > 15 else r['content']
         title = f"⏰ {time_str} | {content_preview}"
         # 使用 UUID 的 hex 字串作為 callback_data
@@ -183,7 +186,9 @@ async def view_reminder_callback(callback: CallbackQuery):
         await callback.answer()
         return
         
-    time_str = job['trigger_time'].strftime("%Y-%m-%d %H:%M:%S")
+    # 確保轉為台北時間顯示
+    local_time = job['trigger_time'].astimezone(tz)
+    time_str = local_time.strftime("%Y-%m-%d %H:%M:%S")
     text = f"📌 **提醒內容**：\n{job['content']}\n\n⏰ **時間**：{time_str}"
     
     keyboard = [
@@ -324,7 +329,7 @@ async def snooze_reminder_callback(callback: CallbackQuery):
         # 如果無法刪除 (例如超過 48 小時)，則僅移除按鈕
         await callback.message.edit_reply_markup(reply_markup=None)
         
-    sent_msg = await callback.message.answer(f"💤 已為您延後 {desc} 提醒：\n📌 {content}\n⏰ 新時間：{new_time.strftime('%Y-%m-%d %H:%M:%S')}")
+    sent_msg = await callback.message.answer(f"💤 已為您延後 {desc} 提醒：\n📌 {content}\n⏰ 新時間：{new_time.astimezone(tz).strftime('%Y-%m-%d %H:%M:%S')}")
     # 兩分鐘後自動刪除確認訊息
     asyncio.create_task(delete_message_after_delay(sent_msg, 120))
     await callback.answer(f"已延後 {desc}")
