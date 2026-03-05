@@ -58,6 +58,8 @@ async def ensure_vremind_calendar(service):
     created_calendar = service.calendars().insert(body=new_calendar).execute()
     return created_calendar.get('id')
 
+import asyncio
+
 async def add_calendar_event(token_json, summary, start_time, end_time=None):
     """在專屬日曆中新增事件"""
     service, creds = await get_calendar_service(token_json)
@@ -90,14 +92,16 @@ async def add_calendar_event(token_json, summary, start_time, end_time=None):
         },
     }
 
-    event = service.events().insert(calendarId=calendar_id, body=event).execute()
-    return event.get('htmlLink'), event.get('id'), creds.to_json()
+    loop = asyncio.get_running_loop()
+    event_result = await loop.run_in_executor(None, lambda: service.events().insert(calendarId=calendar_id, body=event).execute())
+    return event_result.get('htmlLink'), event_result.get('id'), creds.to_json()
 
 async def delete_calendar_event(token_json, calendar_id, event_id):
     """從日曆中刪除事件"""
     service, creds = await get_calendar_service(token_json)
     try:
-        service.events().delete(calendarId=calendar_id, eventId=event_id).execute()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, lambda: service.events().delete(calendarId=calendar_id, eventId=event_id).execute())
         return True, creds.to_json()
     except Exception as e:
         logger.error(f"Failed to delete google event: {e}")

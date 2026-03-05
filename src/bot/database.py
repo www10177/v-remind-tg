@@ -119,7 +119,7 @@ async def db_get_reminder(pool, reminder_id: uuid.UUID, chat_id: int):
     """獲取單一提醒紀錄 (驗證 chat_id)"""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            'SELECT id, chat_id, content, trigger_time, status FROM reminders WHERE id = $1 AND chat_id = $2',
+            'SELECT id, chat_id, content, trigger_time, status, google_event_id FROM reminders WHERE id = $1 AND chat_id = $2',
             reminder_id, chat_id
         )
         return row
