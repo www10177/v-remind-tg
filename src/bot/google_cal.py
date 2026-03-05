@@ -84,4 +84,14 @@ async def add_calendar_event(token_json, summary, start_time, end_time=None):
     }
 
     event = service.events().insert(calendarId=calendar_id, body=event).execute()
-    return event.get('htmlLink'), creds.to_json()
+    return event.get('htmlLink'), event.get('id'), creds.to_json()
+
+async def delete_calendar_event(token_json, calendar_id, event_id):
+    """從日曆中刪除事件"""
+    service, creds = await get_calendar_service(token_json)
+    try:
+        service.events().delete(calendarId=calendar_id, eventId=event_id).execute()
+        return True, creds.to_json()
+    except Exception as e:
+        logger.error(f"Failed to delete google event: {e}")
+        return False, creds.to_json()

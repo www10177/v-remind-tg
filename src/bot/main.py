@@ -77,47 +77,35 @@ async def process_user_text(chat_id: int, text: str, message: Message):
         try:
             trigger_time = datetime.fromisoformat(trigger_time_str)
             now = datetime.now(tz)
+            reminder_id = uuid.uuid4()
             
-            # --- 【程式端強制判斷邏輯】 ---
-            # 計算距離現在多久
-            delta = trigger_time - now
+            # --- 1. 一律建立本地 Telegram 提醒 (確保時間到會發訊息) ---
+            await db_add_reminder(db_pool, reminder_id, chat_id, task_content, trigger_time)
+            await add_reminder_to_scheduler(trigger_time, reminder_id, chat_id, task_content)
             
-            # 如果時間差超過 24 小時，強制改走 Google Calendar
-            # 如果時間差在 24 小時內，走本地提醒
-            actual_intent = "calendar" if delta > timedelta(hours=24) else "reminder"
-            
-            if actual_intent == "reminder":
-                # 執行本地提醒邏輯
-                reminder_id = uuid.uuid4()
-                await db_add_reminder(db_pool, reminder_id, chat_id, task_content, trigger_time)
-                await add_reminder_to_scheduler(trigger_time, reminder_id, chat_id, task_content)
-                
-                formatted_time = trigger_time.strftime("%Y-%m-%d %H:%M:%S")
-                reply_text = f"✅ 已成功為您設定提醒！\n📌 內容：{task_content}\n⏰ 時間：{formatted_time}"
-                sent_msg = await message.answer(reply_text)
-                asyncio.create_task(delete_message_after_delay(sent_msg, 120))
-                
-            else:
-                # 執行 Google Calendar 邏輯
+            # --- 2. 若時間超過 24 小時，加碼同步到 Google Calendar ---
+            is_synced = False
+            google_msg = ""
+            if (trigger_time - now) > timedelta(hours=24):
                 g_config = await db_get_google_config(db_pool, chat_id)
-                if not g_config or not g_config['token_json']:
-                    await message.answer("❌ 偵測到此任務時間較遠（超過 24 小時），系統預計將其排入 Google 行事曆，但您尚未綁定帳號。請先點擊選單完成綁定。")
-                    return
+                if g_config and g_config['token_json']:
+                    link, event_id, new_token = await add_calendar_event(g_config['token_json'], task_content, trigger_time)
                     
-                link, new_token_json = await add_calendar_event(
-                    g_config['token_json'],
-                    task_content,
-                    trigger_time
-                )
-                
-                if new_token_json != g_config['token_json']:
+                    # 存入 Google Event ID 以便未來連動刪除
                     async with db_pool.acquire() as conn:
-                        await conn.execute('UPDATE google_configs SET token_json = $1 WHERE chat_id = $2', new_token_json, chat_id)
-                
-                reply_text = f"📅 偵測到時間較遠，已自動為您加入 Google 行事曆！\n📌 事件：{task_content}\n⏰ 時間：{trigger_time.strftime('%Y-%m-%d %H:%M:%S')}\n🔗 [點此查看行程]({link})"
-                sent_msg = await message.answer(reply_text, parse_mode="Markdown")
-                asyncio.create_task(delete_message_after_delay(sent_msg, 120))
-                
+                        await conn.execute('UPDATE reminders SET google_event_id = $1 WHERE id = $2', event_id, reminder_id)
+                        if new_token != g_config['token_json']:
+                            await conn.execute('UPDATE google_configs SET token_json = $1 WHERE chat_id = $2', new_token, chat_id)
+                    
+                    is_synced = True
+                    google_msg = f"\n🗓️ 偵測到日期較遠，已同步至 Google 行事曆"
+
+            # 3. 回覆使用者
+            formatted_time = trigger_time.strftime("%Y-%m-%d %H:%M:%S")
+            reply_text = f"✅ 已成功設定提醒！{google_msg}\n📌 內容：{task_content}\n⏰ 時間：{formatted_time}"
+            sent_msg = await message.answer(reply_text)
+            asyncio.create_task(delete_message_after_delay(sent_msg, 120))
+            
         except Exception as e:
             logger.error(f"Failed to process scheduled task: {e}")
             await message.answer(f"抱歉，設定任務時發生錯誤：{e}")
@@ -223,12 +211,27 @@ async def delete_reminder_callback(callback: CallbackQuery):
     rem_id = uuid.UUID(rem_id_hex)
     chat_id = callback.message.chat.id
     
+    # 這裡現在會先撈出該提醒，看有沒有 google_event_id
+    rem = await db_get_reminder(db_pool, rem_id, chat_id)
+    if rem and rem.get('google_event_id'):
+        g_config = await db_get_google_config(db_pool, chat_id)
+        if g_config and g_config['token_json']:
+            from bot.google_cal import delete_calendar_event
+            success, new_token = await delete_calendar_event(
+                g_config['token_json'], 
+                g_config['calendar_id'], 
+                rem['google_event_id']
+            )
+            if new_token != g_config['token_json']:
+                async with db_pool.acquire() as conn:
+                    await conn.execute('UPDATE google_configs SET token_json = $1 WHERE chat_id = $2', new_token, chat_id)
+
     # 1. 移除排程任務
     remove_job_from_scheduler(rem_id)
     # 2. 更新資料庫狀態為 'deleted' (驗證 chat_id)
     await db_delete_reminder(db_pool, rem_id, chat_id)
     
-    await callback.answer("✅ 已成功刪除提醒！")
+    await callback.answer("✅ 已成功刪除提醒！(行事曆同步已處理)")
     await show_reminders_list(chat_id, callback.message.edit_text)
 
 @dp.callback_query(F.data.startswith("snz_"))
