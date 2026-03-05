@@ -17,7 +17,8 @@ async def parse_user_intent(user_text: str):
     )
 
     now = datetime.now(tz)
-    current_time_str = now.strftime("%Y-%m-%d %H:%M:%S %Z")
+    # 使用明確的 ISO 格式含時區偏移，避免 CST 歧義
+    current_time_str = now.strftime("%Y-%m-%d %H:%M:%S %z")
     weekday_str = now.strftime("%A") # 取得星期幾
     
     system_prompt = f"""

@@ -318,17 +318,37 @@ async def snooze_reminder_callback(callback: CallbackQuery):
     
     # 建立新提醒
     new_rem_id = uuid.uuid4()
-    await db_add_reminder(db_pool, new_rem_id, chat_id, content, new_time)
+
+    # 【同步優化】：處理延後時的 Google Calendar 同步
+    new_google_event_id = None
+    if old_rem.get('google_event_id'):
+        g_config = await db_get_google_config(db_pool, chat_id)
+        if g_config and g_config['token_json']:
+            # 1. 刪除舊事件
+            await delete_calendar_event(g_config['token_json'], g_config['calendar_id'], old_rem['google_event_id'])
+            # 2. 建立新時間的事件
+            link, event_id, new_token = await add_calendar_event(g_config['token_json'], content, new_time)
+            new_google_event_id = event_id
+            if new_token != g_config['token_json']:
+                async with db_pool.acquire() as conn:
+                    await conn.execute('UPDATE google_configs SET token_json = $1 WHERE chat_id = $2', new_token, chat_id)
+
+    # 寫入資料庫與排程
+    async with db_pool.acquire() as conn:
+        await conn.execute('''
+            INSERT INTO reminders (id, chat_id, content, trigger_time, status, google_event_id)
+            VALUES ($1, $2, $3, $4, 'pending', $5)
+        ''', new_rem_id, chat_id, content, new_time, new_google_event_id)
+
     await add_reminder_to_scheduler(new_time, new_rem_id, chat_id, content)
-    
-    # 【核心優化】：收回 (刪除) 原本的提醒訊息，保持對話乾淨
+
+    # 移除原訊息按鈕
     try:
         await callback.message.delete()
     except Exception as e:
         logger.warning(f"Could not delete message: {e}")
-        # 如果無法刪除 (例如超過 48 小時)，則僅移除按鈕
         await callback.message.edit_reply_markup(reply_markup=None)
-        
+
     sent_msg = await callback.message.answer(f"💤 已為您延後 {desc} 提醒：\n📌 {content}\n⏰ 新時間：{new_time.astimezone(tz).strftime('%Y-%m-%d %H:%M:%S')}")
     # 兩分鐘後自動刪除確認訊息
     asyncio.create_task(delete_message_after_delay(sent_msg, 120))

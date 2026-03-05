@@ -66,19 +66,26 @@ async def add_calendar_event(token_json, summary, start_time, end_time=None):
     # 如果為了簡化，可以在這裡動態找一次
     calendar_id = await ensure_vremind_calendar(service)
     
+    import pytz
+    tz = pytz.timezone('Asia/Taipei')
+    
+    # 確保時間帶有正確的台北時區偏移量
+    local_start = start_time.astimezone(tz)
+    
     if not end_time:
-        # 預設事件持續 30 分鐘
         from datetime import timedelta
-        end_time = start_time + timedelta(minutes=30)
+        end_time = local_start + timedelta(minutes=30)
+    
+    local_end = end_time.astimezone(tz)
 
     event = {
         'summary': summary,
         'start': {
-            'dateTime': start_time.isoformat(),
+            'dateTime': local_start.isoformat(),
             'timeZone': 'Asia/Taipei',
         },
         'end': {
-            'dateTime': end_time.isoformat(),
+            'dateTime': local_end.isoformat(),
             'timeZone': 'Asia/Taipei',
         },
     }
